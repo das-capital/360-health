@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
-import { loadDayLog, loadExercises } from "@/lib/exercises/db";
+import { dayKnown, dayView, refresh, refreshExercises, useOffline } from "@/lib/exercises/offline";
 import { isTemplate, type DayLog, type Exercise } from "@/lib/exercises/types";
 import { useLogicalToday } from "@/lib/hooks";
 import { isLogicalDate, type LogicalDate } from "@/lib/logical-date";
@@ -23,7 +23,7 @@ export type Shared = {
   exercises: Exercise[];
   log: DayLog;
   link: LinkTo;
-  /** Fetch the latest data again after a change. */
+  /** Fetch the exercise list again after adding or renaming one (needs internet). */
   reload: () => Promise<void>;
 };
 
@@ -47,37 +47,26 @@ export function ExercisesScreen() {
   const t = params.get("t");
   const e = Number(params.get("e")) || null;
 
-  const [exercises, setExercises] = useState<Exercise[] | null>(null);
-  const [loaded, setLoaded] = useState<{ date: LogicalDate; log: DayLog } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const reload = useCallback(async () => {
-    if (!date) return;
-    try {
-      const [list, log] = await Promise.all([loadExercises(), loadDayLog(date)]);
-      setExercises(list);
-      setLoaded({ date, log });
-      setError(null);
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  }, [date]);
+  // Shown at once from the copy on the phone; refreshed from the database when possible.
+  const offline = useOffline();
+  const [error, setError] = useState<{ date: LogicalDate; message: string } | null>(null);
 
   useEffect(() => {
-    if (!date) return;
+    if (!date || !today) return;
     let cancelled = false;
-    Promise.all([loadExercises(), loadDayLog(date)])
-      .then(([list, log]) => {
-        if (cancelled) return;
-        setExercises(list);
-        setLoaded({ date, log });
-        setError(null);
-      })
-      .catch((err: Error) => !cancelled && setError(err.message));
+    refresh(date, today)
+      .then(() => !cancelled && setError(null))
+      .catch((err: Error) => !cancelled && setError({ date, message: err.message }));
     return () => {
       cancelled = true;
     };
-  }, [date]);
+  }, [date, today]);
+
+  const reload = useCallback(async () => {
+    await refreshExercises();
+  }, []);
+
+  const exercises = offline.exercises;
 
   const link: LinkTo = useCallback(
     (target = {}) => {
@@ -92,10 +81,10 @@ export function ExercisesScreen() {
     [date, today],
   );
 
-  const log = loaded && loaded.date === date ? loaded.log : null;
+  const failed = error && error.date === date ? error.message : null;
 
   // An empty list or a missing column both mean the Phase 3 SQL has not been run yet.
-  if (exercises?.length === 0 || (error && /does not exist/i.test(error))) {
+  if (exercises?.length === 0 || (failed && /does not exist/i.test(failed))) {
     return (
       <>
         <PageHeader title="Exercises" />
@@ -106,15 +95,20 @@ export function ExercisesScreen() {
       </>
     );
   }
-  if (error) {
+  // Nothing kept on the phone yet, and the database can't be reached.
+  if (!exercises && failed) {
     return (
       <>
         <PageHeader title="Exercises" />
-        <p className="card border-red-500/40 text-red-300">{error}</p>
+        <p className="card border-red-500/40 text-red-300">
+          {failed === "No connection."
+            ? "No connection, and the exercise list isn't saved on this phone yet. Open Exercises once with internet, and it will work offline after that."
+            : failed}
+        </p>
       </>
     );
   }
-  if (!today || !date || !exercises || !log) {
+  if (!today || !date || !exercises) {
     return (
       <>
         <PageHeader title="Exercises" />
@@ -123,6 +117,7 @@ export function ExercisesScreen() {
     );
   }
 
+  const log = dayView(offline, date);
   const shared: Shared = { date, today, exercises, log, link, reload };
   const exercise = e ? exercises.find((x) => x.id === e) : undefined;
 
@@ -140,5 +135,12 @@ export function ExercisesScreen() {
       <TemplateScreen {...shared} template={t} />
     );
   }
-  return <Hub {...shared} onDate={(next) => router.replace(link({ d: next }))} />;
+  return (
+    <Hub
+      {...shared}
+      // Offline, and this day was never loaded: earlier entries may be missing from view.
+      unknownDay={Boolean(failed) && !dayKnown(offline, date)}
+      onDate={(next) => router.replace(link({ d: next }))}
+    />
+  );
 }

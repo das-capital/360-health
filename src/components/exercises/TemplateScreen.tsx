@@ -35,8 +35,7 @@ export function TemplateScreen({
   const lists: readonly BaseList[] = info.lists;
   const available = exercisesFor(template, exercises);
 
-  const session = log.sessions.find((s) => s.template === template);
-  const sets = session ? log.sets.filter((s) => s.session_id === session.id) : [];
+  const sets = log.sets.filter((s) => s.template === template);
   const logged = new Set(sets.map((s) => s.exercise_id));
 
   // Picked-but-not-yet-logged exercises are remembered on the device for this day and template.

@@ -2,7 +2,9 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/PageHeader";
-import { addSet, deleteSet, loadLastSession, updateSet } from "@/lib/exercises/db";
+import { loadLastSession } from "@/lib/exercises/db";
+import { newId, record, useOffline } from "@/lib/exercises/offline";
+import { lastSession, sortSets } from "@/lib/exercises/outbox";
 import { formatSet, parseSet, setFields } from "@/lib/exercises/format";
 import {
   TEMPLATES,
@@ -20,7 +22,10 @@ type Typed = Partial<Record<keyof SetValues, string>>;
 const toTyped = (exercise: Exercise, values: SetValues | undefined): Typed =>
   Object.fromEntries(setFields(exercise).map((f) => [f.key, values?.[f.key]?.toString() ?? ""]));
 
-/** Log the sets of one exercise. Each set is saved the moment it is added. */
+/**
+ * Log the sets of one exercise. Each set is saved on the phone the moment it
+ * is added, and sent to the database in the background.
+ */
 export function SetLogger({
   date,
   today,
@@ -30,51 +35,49 @@ export function SetLogger({
   template,
   exercise,
 }: Shared & { template: TemplateKey; exercise: Exercise }) {
-  const session = log.sessions.find((s) => s.template === template);
-  const sets = session
-    ? log.sets.filter((s) => s.session_id === session.id && s.exercise_id === exercise.id)
-    : [];
-
-  const [last, setLast] = useState<{ key: string; data: { date: LogicalDate; sets: SetRow[] } | null } | null>(null);
+  const sets = sortSets(log.sets.filter((s) => s.template === template && s.exercise_id === exercise.id));
   const [editing, setEditing] = useState<SetRow | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  // Previous session of this exercise, shown for reference while logging.
+  // Previous session of this exercise, shown for reference while logging. It
+  // comes from the workouts kept on the phone, so it works without signal.
+  const offline = useOffline();
+  const kept = lastSession(offline.days, offline.outbox, exercise.id, date);
+
+  // Not done in the months kept on the phone: ask the database, if it can be reached.
   const lastKey = `${exercise.id}:${date}`;
+  const [fetched, setFetched] = useState<{ key: string; data: { date: LogicalDate; sets: SetRow[] } | null } | null>(
+    null,
+  );
+  const needFetch = kept === null;
   useEffect(() => {
+    if (!needFetch) return;
     let cancelled = false;
+    const key = `${exercise.id}:${date}`;
     loadLastSession(exercise.id, date)
-      .then((data) => !cancelled && setLast({ key: `${exercise.id}:${date}`, data }))
-      .catch((e: Error) => !cancelled && setError(e.message));
+      .then((data) => !cancelled && setFetched({ key, data }))
+      .catch(() => !cancelled && setFetched({ key, data: null }));
     return () => {
       cancelled = true;
     };
-  }, [exercise.id, date]);
-  const previous = last && last.key === lastKey ? last : null;
+  }, [needFetch, exercise.id, date]);
+  const previous = kept ? { data: kept } : fetched && fetched.key === lastKey ? fetched : null;
 
   // Start the inputs from the set being edited, else the last set today, else last session's first set.
   const startFrom: SetValues | undefined = editing ?? sets.at(-1) ?? previous?.data?.sets[0];
 
-  async function save(values: SetValues) {
+  function save(values: SetValues) {
     if (editing) {
-      await updateSet(editing.id, values);
+      record({ kind: "updateSet", date, cid: editing.cid, values });
       setEditing(null);
     } else {
-      const nextNo = Math.max(0, ...sets.map((s) => s.set_no)) + 1;
-      await addSet(date, template, exercise.id, nextNo, values);
+      const set_no = Math.max(0, ...sets.map((s) => s.set_no)) + 1;
+      record({ kind: "addSet", date, set: { cid: newId(), template, exercise_id: exercise.id, set_no, ...values } });
     }
-    await reload();
   }
 
-  async function remove(set: SetRow) {
-    setError(null);
-    try {
-      await deleteSet(set);
-      if (editing?.id === set.id) setEditing(null);
-      await reload();
-    } catch (e) {
-      setError((e as Error).message);
-    }
+  function remove(set: SetRow) {
+    record({ kind: "deleteSet", date, cid: set.cid, template });
+    if (editing?.cid === set.cid) setEditing(null);
   }
 
   return (
@@ -95,7 +98,7 @@ export function SetLogger({
             <p className="text-sm text-neutral-500">{formatLogicalDate(previous.data.date)}</p>
             <ol className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
               {previous.data.sets.map((set, index) => (
-                <li key={set.id}>
+                <li key={set.cid}>
                   <span className="text-neutral-500">{index + 1}.</span> {formatSet(exercise, set)}
                 </li>
               ))}
@@ -111,9 +114,9 @@ export function SetLogger({
         <ol className="mb-4 flex flex-col gap-1.5">
           {sets.map((set, index) => (
             <li
-              key={set.id}
+              key={set.cid}
               className={`flex min-h-13 items-center gap-2 rounded-xl border px-3 ${
-                editing?.id === set.id ? "border-emerald-500 bg-neutral-900" : "border-neutral-800 bg-neutral-900"
+                editing?.cid === set.cid ? "border-emerald-500 bg-neutral-900" : "border-neutral-800 bg-neutral-900"
               }`}
             >
               <span className="w-14 text-neutral-400">Set {index + 1}</span>
@@ -121,15 +124,15 @@ export function SetLogger({
               <button
                 type="button"
                 className="h-10 px-2 text-sm text-neutral-300"
-                onClick={() => setEditing(editing?.id === set.id ? null : set)}
+                onClick={() => setEditing(editing?.cid === set.cid ? null : set)}
               >
-                {editing?.id === set.id ? "Cancel" : "Edit"}
+                {editing?.cid === set.cid ? "Cancel" : "Edit"}
               </button>
               <button
                 type="button"
                 className="h-10 px-2 text-sm text-red-300"
                 onClick={() => {
-                  if (window.confirm(`Delete set ${index + 1}?`)) void remove(set);
+                  if (window.confirm(`Delete set ${index + 1}?`)) remove(set);
                 }}
               >
                 Delete
@@ -139,15 +142,13 @@ export function SetLogger({
         </ol>
       )}
 
-      {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
-
       <SetForm
         // A new key resets the inputs: after each save, when editing starts or stops,
         // and once the last session has loaded.
-        key={`${sets.length}:${editing?.id ?? "new"}:${previous ? "ready" : "wait"}`}
+        key={`${sets.length}:${editing?.cid ?? "new"}:${previous ? "ready" : "wait"}`}
         exercise={exercise}
         initial={toTyped(exercise, startFrom)}
-        label={editing ? `Save set ${sets.findIndex((s) => s.id === editing.id) + 1}` : `Add set ${sets.length + 1}`}
+        label={editing ? `Save set ${sets.findIndex((s) => s.cid === editing.cid) + 1}` : `Add set ${sets.length + 1}`}
         onSave={save}
       />
     </>
@@ -163,27 +164,18 @@ function SetForm({
   exercise: Exercise;
   initial: Typed;
   label: string;
-  onSave: (values: SetValues) => Promise<void>;
+  onSave: (values: SetValues) => void;
 }) {
   const fields = setFields(exercise);
   const [typed, setTyped] = useState<Typed>(initial);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function submit(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
     const parsed = parseSet(exercise, typed);
     if (!parsed.ok) return setError(parsed.error);
-
-    setBusy(true);
     setError(null);
-    try {
-      await onSave(parsed.values);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    onSave(parsed.values);
   }
 
   return (
@@ -209,8 +201,8 @@ function SetForm({
         ))}
       </div>
       {error && <p className="text-sm text-red-400">{error}</p>}
-      <button type="submit" disabled={busy} className="btn-primary h-14 text-lg">
-        {busy ? "Saving…" : label}
+      <button type="submit" className="btn-primary h-14 text-lg">
+        {label}
       </button>
     </form>
   );

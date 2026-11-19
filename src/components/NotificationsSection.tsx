@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { registerServiceWorker } from "@/lib/service-worker";
 import { currentUserId, getSupabase } from "@/lib/supabase/client";
 
 const PUBLIC_KEY = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
@@ -66,7 +67,7 @@ export function NotificationsSection() {
       const permission = await Notification.requestPermission();
       if (permission !== "granted") throw new Error("Notifications were not allowed.");
 
-      const registration = await navigator.serviceWorker.register("/sw.js");
+      const registration = await registerServiceWorker();
       await navigator.serviceWorker.ready;
       const subscription =
         (await registration.pushManager.getSubscription()) ??

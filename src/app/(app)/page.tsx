@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { BAND_TEXT, sleepBand, stepsBand } from "@/lib/daily/rules";
+import { localDay } from "@/lib/exercises/offline";
 import { templateLabel } from "@/lib/exercises/types";
 import { loadFoodDay, loadTargets } from "@/lib/food/db";
 import { judgeDay, summariseDay } from "@/lib/food/summary";
@@ -59,6 +60,12 @@ async function loadChecklist(today: LogicalDate): Promise<Item[]> {
   if ((cardio.data?.length ?? 0) > 0) done.push("Cardio");
   if (done.length > 0) exercise = done.join(", ");
   else if (rest.data) exercise = "Rest day";
+
+  // Logged at the gym but not sent yet still counts.
+  const local = localDay(today);
+  if (!exercise && (local.templates.length > 0 || local.cardio.length > 0)) {
+    exercise = [...local.templates.map(templateLabel), ...(local.cardio.length ? ["Cardio"] : [])].join(", ");
+  } else if (!exercise && local.rest) exercise = "Rest day";
 
   return [
     { key: "food", label: "Food", href: "/food", logged: food, alert: foodAlert },

@@ -1,8 +1,120 @@
-// Service worker: shows reminders that arrive by Web Push, even when the app
-// is closed, and opens the right screen when one is tapped. No offline caching.
+// Service worker:
+//  1. shows reminders that arrive by Web Push, even when the app is closed,
+//     and opens the right screen when one is tapped;
+//  2. keeps a copy of the app on the phone so it opens without signal (the
+//     gym). Only the app itself is kept: pages and their code files. Your data
+//     is never cached here; Exercises keeps its own copy (see lib/exercises/offline).
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
+
+/* ------------------------------------------------------------ offline copy */
+
+const CACHE = "app-v1";
+// Switched off while developing (registered as /sw.js?cache=off).
+const CACHING = new URL(self.location.href).searchParams.get("cache") !== "off";
+// How long to wait for the network before using the copy on the phone.
+const PAGE_TIMEOUT_MS = 3000;
+// Code files are named after their content, so old ones pile up after updates.
+const MAX_ENTRIES = 400;
+
+self.addEventListener("fetch", (event) => {
+  if (!CACHING) return;
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  // Only the app's own files. Supabase, Gemini and the app's /api are never touched.
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+
+  if (request.mode === "navigate") {
+    event.respondWith(page(request));
+  } else if (url.pathname.startsWith("/_next/static/") || /\.(png|svg|ico|webmanifest)$/.test(url.pathname)) {
+    event.respondWith(codeFile(request));
+  } else if (request.headers.get("RSC") === "1") {
+    // Data for moving between screens. On a weak signal, give up quickly:
+    // Next.js then does a full page load instead, which is served from the copy.
+    event.respondWith(
+      Promise.race([
+        fetch(request),
+        new Promise((resolve) => setTimeout(() => resolve(Response.error()), PAGE_TIMEOUT_MS)),
+      ]).catch(() => Response.error()),
+    );
+  }
+});
+
+// Pages: use the network if it answers quickly, else the copy on the phone.
+async function page(request) {
+  const cache = await caches.open(CACHE);
+  const network = fetch(request).then(async (response) => {
+    // A redirect means signed out (sent to /login): don't keep that.
+    if (response.ok && !response.redirected) await cache.put(pathKey(request.url), response.clone());
+    return response;
+  });
+  network.catch(() => {}); // if the copy is used, a later network failure is fine
+  const saved = () => cache.match(pathKey(request.url)).then((hit) => hit || cache.match("/"));
+
+  try {
+    const response = await Promise.race([
+      network,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("slow")), PAGE_TIMEOUT_MS)),
+    ]);
+    return response;
+  } catch {
+    const hit = await saved();
+    if (hit) return hit;
+    return network; // nothing saved: keep waiting for the network after all
+  }
+}
+
+// Code files never change once published, so the copy on the phone is always right.
+async function codeFile(request) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const response = await fetch(request);
+  if (response.ok) await cache.put(request, response.clone());
+  return response;
+}
+
+// Pages are kept by path only, so /exercises?t=push uses the /exercises copy.
+function pathKey(href) {
+  const url = new URL(href);
+  return url.origin + url.pathname;
+}
+
+// Sent by the app on every start (while online): fetch the main pages and all
+// the code files they use, so the app can open offline even on screens not yet visited.
+self.addEventListener("message", (event) => {
+  if (!CACHING || event.data?.type !== "warm") return;
+  event.waitUntil(warm(event.data.pages || []));
+});
+
+async function warm(pages) {
+  const cache = await caches.open(CACHE);
+  for (const path of pages) {
+    try {
+      const response = await fetch(path, { credentials: "same-origin" });
+      if (!response.ok || response.redirected) continue;
+      const html = await response.clone().text();
+      await cache.put(pathKey(new URL(path, self.location.origin).href), response);
+      const files = new Set(html.match(/\/_next\/static\/[^"'\s)\\]+/g) || []);
+      for (const file of files) {
+        if (!(await cache.match(file))) {
+          const asset = await fetch(file).catch(() => null);
+          if (asset && asset.ok) await cache.put(file, asset);
+        }
+      }
+    } catch {
+      // Offline or failed: try again next time the app starts.
+    }
+  }
+  await trim(cache);
+}
+
+async function trim(cache) {
+  const keys = await cache.keys();
+  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) await cache.delete(key);
+}
 
 self.addEventListener("push", (event) => {
   let data = {};

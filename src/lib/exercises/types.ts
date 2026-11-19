@@ -21,22 +21,27 @@ export type SetValues = {
   box_height_in: number | null;
 };
 
+/**
+ * One logged set. "cid" is the set's own id, made on the phone, so a set can
+ * be shown, edited and deleted before it has reached the database.
+ */
 export type SetRow = SetValues & {
-  id: number;
-  session_id: number;
+  cid: string;
+  template: string;
   exercise_id: number;
   set_no: number;
 };
 
 export type CardioRow = {
-  id: number;
+  cid: string;
   exercise_id: number;
   fields: Record<string, number>;
 };
 
 /** Everything logged under Exercises for one day. */
 export type DayLog = {
-  sessions: { id: number; template: string }[];
+  /** Templates used that day, in the order they were started. */
+  templates: string[];
   sets: SetRow[];
   cardio: CardioRow[];
   rest: boolean;

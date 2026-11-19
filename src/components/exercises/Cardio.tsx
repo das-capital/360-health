@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/PageHeader";
-import { addCardio, deleteCardio } from "@/lib/exercises/db";
+import { newId, record } from "@/lib/exercises/offline";
 import { CARDIO_FIELDS, formatCardio, parseCardio } from "@/lib/exercises/format";
 import type { Exercise } from "@/lib/exercises/types";
 import { formatLogicalDate } from "@/lib/logical-date";
@@ -11,14 +11,12 @@ import type { Shared } from "./ExercisesScreen";
 import { RenameExercise } from "./RenameExercise";
 
 /** The cardio section: the three cardio types, with the day's sessions under each. */
-export function CardioList({ date, today, exercises, log, link, reload }: Shared) {
-  const [error, setError] = useState<string | null>(null);
+export function CardioList({ date, today, exercises, log, link }: Shared) {
   const cardio = exercises.filter((e) => e.type === "cardio" && e.cardio_kind);
 
   return (
     <>
       <PageHeader title="Cardio" subtitle={date === today ? "Today" : formatLogicalDate(date)} backHref={link()} />
-      {error && <p className="card mb-4 border-red-500/40 text-red-300">{error}</p>}
 
       <ul className="flex flex-col gap-3">
         {cardio.map((exercise) => {
@@ -35,18 +33,14 @@ export function CardioList({ date, today, exercises, log, link, reload }: Shared
               {rows.length > 0 && (
                 <ul className="mt-2 flex flex-col gap-1.5 border-t border-neutral-800 pt-2">
                   {rows.map((row) => (
-                    <li key={row.id} className="flex items-center justify-between gap-2 text-sm">
+                    <li key={row.cid} className="flex items-center justify-between gap-2 text-sm">
                       <span className="text-neutral-300">{formatCardio(exercise.cardio_kind!, row.fields)}</span>
                       <button
                         type="button"
                         className="h-10 px-2 text-red-300"
-                        onClick={async () => {
-                          if (!window.confirm(`Delete this ${exercise.name} session?`)) return;
-                          try {
-                            await deleteCardio(row.id);
-                            await reload();
-                          } catch (e) {
-                            setError((e as Error).message);
+                        onClick={() => {
+                          if (window.confirm(`Delete this ${exercise.name} session?`)) {
+                            record({ kind: "deleteCardio", date, cid: row.cid });
                           }
                         }}
                       >
@@ -76,24 +70,15 @@ export function CardioForm({
   const kind = exercise.cardio_kind!;
   const fields = CARDIO_FIELDS[kind];
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function save(event: FormEvent) {
+  // Saved on the phone at once; sent to the database in the background.
+  function save(event: FormEvent) {
     event.preventDefault();
     const parsed = parseCardio(kind, typed);
     if (!parsed.ok) return setError(parsed.error);
-
-    setBusy(true);
-    setError(null);
-    try {
-      await addCardio(date, exercise.id, parsed.fields);
-      await reload();
-      onDone();
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
+    record({ kind: "addCardio", date, row: { cid: newId(), exercise_id: exercise.id, fields: parsed.fields } });
+    onDone();
   }
 
   return (
@@ -127,8 +112,8 @@ export function CardioForm({
           ))}
         </div>
         {error && <p className="text-sm text-red-400">{error}</p>}
-        <button type="submit" disabled={busy} className="btn-primary h-14 text-lg">
-          {busy ? "Saving…" : "Save session"}
+        <button type="submit" className="btn-primary h-14 text-lg">
+          Save session
         </button>
       </form>
     </>
