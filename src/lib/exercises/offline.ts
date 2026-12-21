@@ -1,15 +1,17 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { addDays, type LogicalDate } from "../logical-date";
+import { autoSync, onConnectionChange } from "../connection";
+import { addDays, logicalDate, type LogicalDate } from "../logical-date";
+import { currentUserId } from "../supabase/client";
 import { DbError, loadDays, loadExercises, sendOp } from "./db";
-import { applyOp, enqueue, viewDay, type Op } from "./outbox";
+import { applyOp, emptyDay, enqueue, viewDay, type Op } from "./outbox";
 import type { DayLog, Exercise } from "./types";
 
 /**
  * Exercises work offline. Everything is saved on the phone first and shown
  * at once; a queue of changes is then sent to the database in the background
- * whenever a connection works. A copy of the exercise list and the last few
+ * on Wi-Fi, or over any connection when "Sync now" is tapped. A copy of the exercise list and the last few
  * months of workouts is also kept on the phone, so the screens (including
  * "Last session") open in the gym without signal.
  *
@@ -93,12 +95,17 @@ export function dayView(current: OfflineState, date: LogicalDate): DayLog {
 /** One day as kept on the phone, including changes not sent yet (outside React). */
 export const localDay = (date: LogicalDate): DayLog => dayView(read(), date);
 
-/** True if this day has been read from the database at least once. */
-export const dayKnown = (current: OfflineState, date: LogicalDate) => date in current.days;
+/**
+ * True if the database may hold entries for this day that the phone has not
+ * seen. Days since the last refresh are only ever logged on this phone, so
+ * those are complete even though they were never read back.
+ */
+export const mayBeMissing = (current: OfflineState, date: LogicalDate) =>
+  !(date in current.days) && (current.recentAt === 0 || date < logicalDate(new Date(current.recentAt)));
 
 /* ------------------------------------------------------------------ changes */
 
-/** Save a change on the phone and start sending it. Never waits for the network. */
+/** Save a change on the phone, and send it if on Wi-Fi. Never waits for the network. */
 export function record(op: Op) {
   // The change being sent right now must stay as it is; fold only into the rest.
   const outbox = read().outbox;
@@ -130,6 +137,10 @@ export async function refresh(date: LogicalDate, today: LogicalDate): Promise<vo
   const needRecent = Date.now() - read().recentAt > RECENT_REFRESH_MS;
   const recentFrom = addDays(today, -KEEP_DAYS);
 
+  // Signed out, the database answers "nothing" instead of refusing. Stop here
+  // so that never replaces the copy on the phone.
+  await currentUserId();
+
   const [exercises, day, recent] = await Promise.all([
     loadExercises(),
     loadDays(date, date),
@@ -137,8 +148,8 @@ export async function refresh(date: LogicalDate, today: LogicalDate): Promise<vo
   ]);
   // A day with nothing logged comes back missing: remember it as empty.
   const fresh: Record<LogicalDate, DayLog> = {};
-  if (recent) for (const d of listDates(recentFrom, today)) fresh[d] = recent[d] ?? emptyLog();
-  fresh[date] = day[date] ?? emptyLog();
+  if (recent) for (const d of listDates(recentFrom, today)) fresh[d] = recent[d] ?? emptyDay();
+  fresh[date] = day[date] ?? emptyDay();
 
   if (generation !== started) {
     write({ exercises });
@@ -152,8 +163,6 @@ export async function refresh(date: LogicalDate, today: LogicalDate): Promise<vo
     ...(needRecent ? { recentAt: Date.now() } : {}),
   });
 }
-
-const emptyLog = (): DayLog => ({ templates: [], sets: [], cardio: [], rest: false });
 
 function listDates(from: LogicalDate, to: LogicalDate): LogicalDate[] {
   const dates: LogicalDate[] = [];
@@ -171,16 +180,21 @@ export async function refreshExercises(): Promise<void> {
 let syncing = false;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Send waiting changes, oldest first, until done or the connection fails. */
-export async function syncNow(): Promise<void> {
+/**
+ * Send waiting changes, oldest first, until done or the connection fails.
+ * By itself this only happens on Wi-Fi; "Sync now" uses any connection.
+ */
+export async function syncNow({ anyConnection = false } = {}): Promise<void> {
   if (syncing || typeof window === "undefined") return;
   clearTimeout(retryTimer);
   if (read().outbox.length === 0) return;
+  if (!anyConnection && !autoSync()) return;
 
   syncing = true;
   write({ syncing: true });
   try {
-    while (read().outbox.length > 0) {
+    // Checked each time: the phone may leave Wi-Fi halfway through.
+    while (read().outbox.length > 0 && (anyConnection || autoSync())) {
       const op = read().outbox[0];
       try {
         await withTimeout(sendOp(op), 20_000);
@@ -193,7 +207,7 @@ export async function syncNow(): Promise<void> {
       generation++;
       const current = read();
       // The change is in the database now: fold it into the saved copy of the day.
-      const day = current.days[op.date];
+      const day = current.days[op.date] ?? (mayBeMissing(current, op.date) ? null : emptyDay());
       write({
         // The change being sent is locked at the front of the queue (see record).
         outbox: current.outbox.slice(1),
@@ -217,11 +231,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 let started = false;
 
-/** Try sending whenever the phone reconnects or the app comes back to the front. */
+/** Try sending whenever the phone joins Wi-Fi or the app comes back to the front. */
 function startBackgroundSync() {
   if (started || typeof window === "undefined") return;
   started = true;
-  window.addEventListener("online", () => void syncNow());
+  onConnectionChange(() => void syncNow());
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") void syncNow();
   });

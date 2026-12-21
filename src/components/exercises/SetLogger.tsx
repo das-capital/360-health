@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/PageHeader";
+import { useAutoSync } from "@/lib/connection";
 import { loadLastSession } from "@/lib/exercises/db";
 import { newId, record, useOffline } from "@/lib/exercises/offline";
 import { lastSession, sortSets } from "@/lib/exercises/outbox";
@@ -43,12 +44,13 @@ export function SetLogger({
   const offline = useOffline();
   const kept = lastSession(offline.days, offline.outbox, exercise.id, date);
 
-  // Not done in the months kept on the phone: ask the database, if it can be reached.
+  // Not done in the months kept on the phone: ask the database, but only on Wi-Fi.
   const lastKey = `${exercise.id}:${date}`;
   const [fetched, setFetched] = useState<{ key: string; data: { date: LogicalDate; sets: SetRow[] } | null } | null>(
     null,
   );
-  const needFetch = kept === null;
+  const auto = useAutoSync();
+  const needFetch = kept === null && auto;
   useEffect(() => {
     if (!needFetch) return;
     let cancelled = false;
@@ -60,12 +62,16 @@ export function SetLogger({
       cancelled = true;
     };
   }, [needFetch, exercise.id, date]);
-  const previous = kept ? { data: kept } : fetched && fetched.key === lastKey ? fetched : null;
+  const previous = kept ? { data: kept } : fetched && fetched.key === lastKey ? fetched : auto ? null : { data: null };
 
   // Start the inputs from the set being edited, else the last set today, else last session's first set.
   const startFrom: SetValues | undefined = editing ?? sets.at(-1) ?? previous?.data?.sets[0];
 
+  // Counts saves, to clear the inputs after each one.
+  const [saves, setSaves] = useState(0);
+
   function save(values: SetValues) {
+    setSaves(saves + 1);
     if (editing) {
       record({ kind: "updateSet", date, cid: editing.cid, values });
       setEditing(null);
@@ -92,7 +98,9 @@ export function SetLogger({
       <section className="card mb-4">
         <h2 className="text-sm text-neutral-400">Last session</h2>
         {!previous && <p className="text-neutral-500">Loading…</p>}
-        {previous && !previous.data && <p className="text-neutral-500">No earlier session.</p>}
+        {previous && !previous.data && (
+          <p className="text-neutral-500">{auto ? "No earlier session." : "No recent session on this phone."}</p>
+        )}
         {previous?.data && (
           <>
             <p className="text-sm text-neutral-500">{formatLogicalDate(previous.data.date)}</p>
@@ -143,9 +151,9 @@ export function SetLogger({
       )}
 
       <SetForm
-        // A new key resets the inputs: after each save, when editing starts or stops,
-        // and once the last session has loaded.
-        key={`${sets.length}:${editing?.cid ?? "new"}:${previous ? "ready" : "wait"}`}
+        // A new key resets the inputs: after each save, and when editing starts or
+        // stops. Never because something loaded, which would wipe what is being typed.
+        key={`${saves}:${editing?.cid ?? "new"}`}
         exercise={exercise}
         initial={toTyped(exercise, startFrom)}
         label={editing ? `Save set ${sets.findIndex((s) => s.cid === editing.cid) + 1}` : `Add set ${sets.length + 1}`}
@@ -167,7 +175,10 @@ function SetForm({
   onSave: (values: SetValues) => void;
 }) {
   const fields = setFields(exercise);
-  const [typed, setTyped] = useState<Typed>(initial);
+  // Only what was typed is kept here, so suggested numbers that arrive late fill
+  // the untouched boxes and leave the rest alone.
+  const [edits, setEdits] = useState<Typed>({});
+  const typed: Typed = { ...initial, ...edits };
   const [error, setError] = useState<string | null>(null);
 
   function submit(event: FormEvent) {
@@ -193,7 +204,7 @@ function SetForm({
               min="0"
               step="any"
               value={typed[field.key] ?? ""}
-              onChange={(e) => setTyped({ ...typed, [field.key]: e.target.value })}
+              onChange={(e) => setEdits({ ...edits, [field.key]: e.target.value })}
               onFocus={(e) => e.target.select()}
               className="field h-14 px-2 text-center text-xl"
             />

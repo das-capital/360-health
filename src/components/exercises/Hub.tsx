@@ -1,13 +1,41 @@
 "use client";
 
-import Link from "next/link";
+import { useState } from "react";
 import { DayPicker } from "@/components/DayPicker";
 import { PageHeader } from "@/components/PageHeader";
+import { PhoneLink as Link } from "@/components/PhoneLink";
 import { record } from "@/lib/exercises/offline";
 import { formatCardio, formatSet } from "@/lib/exercises/format";
 import { TEMPLATES, templateLabel, type TemplateKey } from "@/lib/exercises/types";
 import type { LogicalDate } from "@/lib/logical-date";
 import type { Shared } from "./ExercisesScreen";
+
+/** This day was never read from the database, so say so and offer to fetch it. */
+function UnknownDay({ onLoad }: { onLoad: () => Promise<void> }) {
+  const [status, setStatus] = useState<"idle" | "loading" | "failed">("idle");
+  return (
+    <div className="card mb-4 text-sm text-amber-200">
+      <p>
+        This day isn’t saved on the phone, so earlier entries may not show. Anything you log now is still
+        saved, and syncs on Wi-Fi.
+      </p>
+      <button
+        type="button"
+        disabled={status === "loading"}
+        className="mt-1 h-10 text-emerald-400"
+        onClick={() => {
+          setStatus("loading");
+          onLoad().then(
+            () => setStatus("idle"),
+            () => setStatus("failed"),
+          );
+        }}
+      >
+        {status === "loading" ? "Loading…" : status === "failed" ? "Couldn’t load. Try again" : "Load it now"}
+      </button>
+    </div>
+  );
+}
 
 /** The day's overview: what is logged, and the ways to log more. */
 export function Hub({
@@ -17,8 +45,13 @@ export function Hub({
   log,
   link,
   unknownDay,
+  onLoadDay,
   onDate,
-}: Shared & { unknownDay: boolean; onDate: (date: LogicalDate) => void }) {
+}: Shared & {
+  unknownDay: boolean;
+  onLoadDay: () => Promise<void>;
+  onDate: (date: LogicalDate) => void;
+}) {
   const byId = new Map(exercises.map((e) => [e.id, e]));
   const worked = log.sets.length > 0 || log.cardio.length > 0;
   const dayWord = date === today ? "today" : "that day";
@@ -31,12 +64,7 @@ export function Hub({
       <PageHeader title="Exercises" />
       <DayPicker date={date} today={today} onChange={onDate} />
 
-      {unknownDay && (
-        <p className="card mb-4 text-sm text-amber-200">
-          No connection, and this day isn’t saved on the phone, so earlier entries may not show. Anything
-          you log now is still saved and sent later.
-        </p>
-      )}
+      {unknownDay && <UnknownDay key={date} onLoad={onLoadDay} />}
 
       {log.rest && (
         <section className="card mb-4 flex items-center justify-between gap-3">

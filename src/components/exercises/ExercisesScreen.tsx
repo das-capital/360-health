@@ -1,9 +1,10 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
-import { dayKnown, dayView, refresh, refreshExercises, useOffline } from "@/lib/exercises/offline";
+import { useAutoSync } from "@/lib/connection";
+import { dayView, mayBeMissing, refresh, refreshExercises, useOffline } from "@/lib/exercises/offline";
 import { isTemplate, type DayLog, type Exercise } from "@/lib/exercises/types";
 import { useLogicalToday } from "@/lib/hooks";
 import { isLogicalDate, type LogicalDate } from "@/lib/logical-date";
@@ -27,6 +28,9 @@ export type Shared = {
   reload: () => Promise<void>;
 };
 
+/** Switch screen without asking the server, so it never waits for a signal. */
+const replaceScreen = (href: string) => window.history.replaceState(null, "", href);
+
 /**
  * Exercises is one page whose screen is chosen by the address:
  *   /exercises                  the day's hub
@@ -39,7 +43,6 @@ export type Shared = {
  */
 export function ExercisesScreen() {
   const params = useSearchParams();
-  const router = useRouter();
   const today = useLogicalToday();
 
   const d = params.get("d");
@@ -47,12 +50,16 @@ export function ExercisesScreen() {
   const t = params.get("t");
   const e = Number(params.get("e")) || null;
 
-  // Shown at once from the copy on the phone; refreshed from the database when possible.
+  // Shown at once from the copy on the phone; refreshed from the database on Wi-Fi.
   const offline = useOffline();
   const [error, setError] = useState<{ date: LogicalDate; message: string } | null>(null);
 
+  const auto = useAutoSync();
+  // With nothing on the phone at all, any connection will do.
+  const mayLoad = auto || !offline.exercises;
+
   useEffect(() => {
-    if (!date || !today) return;
+    if (!date || !today || !mayLoad) return;
     let cancelled = false;
     refresh(date, today)
       .then(() => !cancelled && setError(null))
@@ -60,7 +67,7 @@ export function ExercisesScreen() {
     return () => {
       cancelled = true;
     };
-  }, [date, today]);
+  }, [date, today, mayLoad]);
 
   const reload = useCallback(async () => {
     await refreshExercises();
@@ -123,7 +130,7 @@ export function ExercisesScreen() {
 
   if (t === "cardio") {
     return exercise?.type === "cardio" ? (
-      <CardioForm {...shared} exercise={exercise} onDone={() => router.replace(link({ t: "cardio" }))} />
+      <CardioForm {...shared} exercise={exercise} onDone={() => replaceScreen(link({ t: "cardio" }))} />
     ) : (
       <CardioList {...shared} />
     );
@@ -138,9 +145,10 @@ export function ExercisesScreen() {
   return (
     <Hub
       {...shared}
-      // Offline, and this day was never loaded: earlier entries may be missing from view.
-      unknownDay={Boolean(failed) && !dayKnown(offline, date)}
-      onDate={(next) => router.replace(link({ d: next }))}
+      // Not on Wi-Fi, and this day was never loaded: earlier entries may be missing from view.
+      unknownDay={(!auto || Boolean(failed)) && mayBeMissing(offline, date)}
+      onLoadDay={() => refresh(date, today)}
+      onDate={(next) => replaceScreen(link({ d: next }))}
     />
   );
 }

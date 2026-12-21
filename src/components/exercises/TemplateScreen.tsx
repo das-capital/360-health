@@ -1,8 +1,8 @@
 "use client";
 
-import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/PageHeader";
+import { PhoneLink as Link } from "@/components/PhoneLink";
 import { addExercise } from "@/lib/exercises/db";
 import { formatSet } from "@/lib/exercises/format";
 import {

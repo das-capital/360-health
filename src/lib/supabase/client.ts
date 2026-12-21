@@ -1,5 +1,5 @@
 import { createBrowserClient } from "@supabase/ssr";
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAuthRetryableFetchError, type SupabaseClient } from "@supabase/supabase-js";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? "";
 const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? "";
@@ -18,9 +18,16 @@ export function getSupabase(): SupabaseClient {
   return client;
 }
 
-/** The logged-in user's id, read from the saved session (no network call). */
+/** True only if really signed out, not when an expired login can't be renewed for lack of signal. */
+export async function isSignedOut(): Promise<boolean> {
+  const { data, error } = await getSupabase().auth.getSession();
+  return !data.session && !isAuthRetryableFetchError(error);
+}
+
+/** The logged-in user's id, from the saved session (network only if the login has expired). */
 export async function currentUserId(): Promise<string> {
-  const { data } = await getSupabase().auth.getSession();
+  const { data, error } = await getSupabase().auth.getSession();
+  if (isAuthRetryableFetchError(error)) throw new Error("No connection.");
   const id = data.session?.user.id;
   if (!id) throw new Error("You are signed out. Please log in again.");
   return id;

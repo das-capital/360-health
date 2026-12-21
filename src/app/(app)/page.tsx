@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { PhoneLink as Link } from "@/components/PhoneLink";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/PageHeader";
 import { BAND_TEXT, sleepBand, stepsBand } from "@/lib/daily/rules";

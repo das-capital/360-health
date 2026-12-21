@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { PhoneLink as Link } from "@/components/PhoneLink";
 
 /** Page title, with an optional back link for screens that sit under "More". */
 export function PageHeader({

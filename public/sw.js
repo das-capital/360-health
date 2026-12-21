@@ -13,7 +13,9 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 const CACHE = "app-v1";
 // Switched off while developing (registered as /sw.js?cache=off).
 const CACHING = new URL(self.location.href).searchParams.get("cache") !== "off";
-// How long to wait for the network before using the copy on the phone.
+// Kept in full (page and code), so these open from the phone without waiting.
+const KEPT_PAGES = ["/", "/exercises"];
+// For other pages: how long to wait for the network before using a copy.
 const PAGE_TIMEOUT_MS = 3000;
 // Code files are named after their content, so old ones pile up after updates.
 const MAX_ENTRIES = 400;
@@ -27,7 +29,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
-    event.respondWith(page(request));
+    event.respondWith(KEPT_PAGES.includes(url.pathname) ? keptPage(event) : page(request));
   } else if (url.pathname.startsWith("/_next/static/") || /\.(png|svg|ico|webmanifest)$/.test(url.pathname)) {
     event.respondWith(codeFile(request));
   } else if (request.headers.get("RSC") === "1") {
@@ -42,12 +44,27 @@ self.addEventListener("fetch", (event) => {
   }
 });
 
-// Pages: use the network if it answers quickly, else the copy on the phone.
+// Kept pages: open the copy at once and fetch a newer one for next time.
+async function keptPage(event) {
+  const cache = await caches.open(CACHE);
+  const hit = await cache.match(pathKey(event.request.url));
+  if (!hit) return page(event.request);
+  if (!onMobileData()) event.waitUntil(keep(cache, pathKey(event.request.url)).catch(() => {}));
+  return hit;
+}
+
+// A weak mobile signal is left alone while the app has a working copy.
+const onMobileData = () => self.navigator.connection?.type === "cellular";
+
+// Other pages: use the network if it answers quickly, else the copy on the phone.
 async function page(request) {
   const cache = await caches.open(CACHE);
   const network = fetch(request).then(async (response) => {
     // A redirect means signed out (sent to /login): don't keep that.
-    if (response.ok && !response.redirected) await cache.put(pathKey(request.url), response.clone());
+    // Kept pages are only ever stored together with their code (see keep).
+    if (response.ok && !response.redirected && !KEPT_PAGES.includes(new URL(request.url).pathname)) {
+      await cache.put(pathKey(request.url), response.clone());
+    }
     return response;
   });
   network.catch(() => {}); // if the copy is used, a later network failure is fine
@@ -93,17 +110,9 @@ async function warm(pages) {
   const cache = await caches.open(CACHE);
   for (const path of pages) {
     try {
-      const response = await fetch(path, { credentials: "same-origin" });
-      if (!response.ok || response.redirected) continue;
-      const html = await response.clone().text();
-      await cache.put(pathKey(new URL(path, self.location.origin).href), response);
-      const files = new Set(html.match(/\/_next\/static\/[^"'\s)\\]+/g) || []);
-      for (const file of files) {
-        if (!(await cache.match(file))) {
-          const asset = await fetch(file).catch(() => null);
-          if (asset && asset.ok) await cache.put(file, asset);
-        }
-      }
+      const key = pathKey(new URL(path, self.location.origin).href);
+      if (onMobileData() && (await cache.match(key))) continue;
+      await keep(cache, key);
     } catch {
       // Offline or failed: try again next time the app starts.
     }
@@ -111,9 +120,42 @@ async function warm(pages) {
   await trim(cache);
 }
 
+const codeFiles = (html) => new Set(html.match(/\/_next\/static\/[^"'\s)\\]+/g) || []);
+
+// Store a page, but only once all its code files are stored too. If the signal
+// drops halfway, the older copy stays, which still works as a whole.
+async function keep(cache, key) {
+  const response = await fetch(key, { credentials: "same-origin" });
+  if (!response.ok || response.redirected) return; // redirected = signed out
+  const html = await response.clone().text();
+  for (const file of codeFiles(html)) {
+    if (await cache.match(file)) continue;
+    const asset = await fetch(file);
+    if (!asset.ok) throw new Error("missing file");
+    await cache.put(file, asset);
+  }
+  await cache.put(key, response);
+}
+
+// Drop the oldest entries, but never a kept page or the code it needs.
 async function trim(cache) {
   const keys = await cache.keys();
-  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_ENTRIES))) await cache.delete(key);
+  let extra = keys.length - MAX_ENTRIES;
+  if (extra <= 0) return;
+  const needed = new Set();
+  for (const path of KEPT_PAGES) {
+    const hit = await cache.match(path);
+    if (!hit) continue;
+    needed.add(path);
+    for (const file of codeFiles(await hit.text())) needed.add(file);
+  }
+  for (const request of keys) {
+    if (extra <= 0) break;
+    const url = new URL(request.url);
+    if (needed.has(url.pathname) || needed.has(url.pathname + url.search)) continue;
+    await cache.delete(request);
+    extra--;
+  }
 }
 
 self.addEventListener("push", (event) => {

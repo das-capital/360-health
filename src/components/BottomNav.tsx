@@ -1,6 +1,6 @@
 "use client";
 
-import Link from "next/link";
+import { PhoneLink as Link } from "@/components/PhoneLink";
 import { usePathname } from "next/navigation";
 
 const MORE_PATHS = ["/more", "/steps", "/sleep", "/mobility", "/vitals", "/settings"];
