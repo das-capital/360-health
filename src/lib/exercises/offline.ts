@@ -92,9 +92,6 @@ export function dayView(current: OfflineState, date: LogicalDate): DayLog {
   return viewDay(current.days[date], current.outbox, date);
 }
 
-/** One day as kept on the phone, including changes not sent yet (outside React). */
-export const localDay = (date: LogicalDate): DayLog => dayView(read(), date);
-
 /**
  * True if the database may hold entries for this day that the phone has not
  * seen. Days since the last refresh are only ever logged on this phone, so
